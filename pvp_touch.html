@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>لعبة PvP للموبايل - لمس مقابل بوت</title>
+<style>
+  :root{--bg:#0f1720;--panel:#12202a;--accent:#39a0ff;--danger:#ff6b6b}
+  html,body{height:100%;margin:0;font-family:Arial,Helvetica,sans-serif;background:var(--bg);color:#eee;display:flex;flex-direction:column;align-items:center}
+  header{padding:14px 12px;text-align:center}
+  #game{border-radius:8px;border:3px solid #0f2940;background:#0b1318;margin:6px 8px;touch-action:none}
+  .hud{width:100%;max-width:900px;display:flex;justify-content:space-between;padding:6px 8px;box-sizing:border-box}
+  .hpbar{width:46%;background:#122; height:22px;border-radius:8px;overflow:hidden;border:1px solid #223}
+  .hpfill{height:100%;background:linear-gradient(90deg,var(--danger),#b22222);width:100%;transition:width 100ms linear}
+  #controls{width:100%;max-width:900px;display:flex;justify-content:center;gap:8px;padding:10px;box-sizing:border-box;flex-wrap:wrap}
+  .btn{user-select:none;-webkit-user-select:none;touch-action:none;background:var(--panel);border-radius:12px;padding:14px 18px;font-size:18px;border:2px solid rgba(255,255,255,0.04);color:#fff;min-width:64px;text-align:center}
+  .dpad{display:flex;gap:6px;align-items:center}
+  .dpad .col{display:flex;flex-direction:column;gap:6px}
+  #msg{min-height:24px;text-align:center;color:#ffd;margin-top:6px}
+  footer{font-size:13px;color:#bbb;padding:8px}
+  @media (max-width:420px){
+    .btn{padding:12px 14px;font-size:16px;min-width:56px}
+  }
+</style>
+</head>
+<body>
+<header><h3 style="margin:0">لعبة قتال للموبايل — تحكم باللمس</h3></header>
+<canvas id="game" width="900" height="500"></canvas>
+<div class="hud" style="max-width:900px">
+  <div>
+    <div style="font-size:14px;color:#ccc">أنت</div>
+    <div class="hpbar"><div id="hp1" class="hpfill"></div></div>
+  </div>
+  <div style="text-align:right">
+    <div style="font-size:14px;color:#ccc">الخصم</div>
+    <div class="hpbar"><div id="hp2" class="hpfill" style="background:linear-gradient(90deg,#39a0ff,#0066cc)"></div></div>
+  </div>
+</div>
+<div id="msg"></div>
+
+<!-- Controls -->
+<div id="controls">
+  <div class="dpad btn" id="dpad" style="padding:8px">
+    <div class="col">
+      <div id="up" class="btn" style="padding:8px 14px">قفز ⤴</div>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;margin-left:6px">
+      <div id="left" class="btn">◀</div>
+      <div id="right" class="btn">▶</div>
+    </div>
+  </div>
+  <div style="flex:1"></div>
+  <div style="display:flex;gap:8px">
+    <div id="attack" class="btn" style="background:linear-gradient(180deg,#ffb86b,#ff8a00);color:#111;font-weight:700">هجوم</div>
+    <div id="reset" class="btn">إعادة</div>
+  </div>
+</div>
+
+<footer>التحكم باللمس — أقرب خصم يهاجمك تلقائياً. اضغط إعادة لإعادة الجولة.</footer>
+
+<script>
+/* لعبة للموبايل: لاعب واحد باللمس ضد بوت بسيط */
+/* إعداد canvas */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function fitCanvas(){
+  const w = Math.min(window.innerWidth-16, 900);
+  const h = Math.round(w * 500/900);
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+}
+fitCanvas();
+window.addEventListener('resize', fitCanvas);
+
+/* مفاتيح افتراضية تعمل باللمس */
+let touchState = {left:false,right:false,up:false,attack:false};
+
+const leftBtn = document.getElementById('left'), rightBtn = document.getElementById('right');
+const upBtn = document.getElementById('up'), attackBtn = document.getElementById('attack');
+const resetBtn = document.getElementById('reset');
+
+const addTouch = (el, name) => {
+  el.addEventListener('touchstart', e => { e.preventDefault(); touchState[name] = true; });
+  el.addEventListener('touchend', e => { e.preventDefault(); touchState[name] = false; });
+  el.addEventListener('mousedown', e => { e.preventDefault(); touchState[name] = true; });
+  el.addEventListener('mouseup', e => { e.preventDefault(); touchState[name] = false; });
+  el.addEventListener('mouseleave', e => { e.preventDefault(); touchState[name] = false; });
+};
+addTouch(leftBtn, 'left'); addTouch(rightBtn, 'right'); addTouch(upBtn, 'up'); addTouch(attackBtn, 'attack');
+resetBtn.addEventListener('click', _ => resetRound());
+
+/* إعداد اللعبة */
+const WIDTH = 900, HEIGHT = 500, GROUND_Y = HEIGHT - 48;
+let messageTimer = 0;
+function showMessage(t, dur=180){ document.getElementById('msg').textContent = t; messageTimer = dur; }
+
+class Player {
+  constructor(x,color,isBot=false){
+    this.x = x; this.y = GROUND_Y-80; this.w = 44; this.h = 72;
+    this.vx = 0; this.vy = 0; this.speed = 3.2; this.dir = 1; this.color = color;
+    this.maxHp = 120; this.hp = this.maxHp; this.onGround = true;
+    this.attackCooldown = 0; this.attackDuration = 0; this.attackRange = 46; this.attackDamage = isBot?14:20;
+    this.knock = 9; this.isBot = isBot;
+    this.aiState = {timer:0, action:'idle'};
+  }
+  update(input){
+    // AI simple behaviour
+    if(this.isBot){
+      const p = player; // player is global human
+      const dist = (p.x - this.x);
+      // approach if far, attack if close
+      if(Math.abs(dist) > 160){ // move towards player sometimes
+        this.vx += (dist>0?0.2:-0.2);
+        this.aiState.action = 'move';
+      } else {
+        // within mid-range: sometimes jump or attack
+        if(this.aiState.timer <= 0){
+          const r = Math.random();
+          if(r < 0.5) this.aiState.action = 'attack';
+          else if(r < 0.75) { this.aiState.action = 'jump'; }
+          else this.aiState.action = 'idle';
+          this.aiState.timer = 30 + Math.random()*40|0;
+        }
+        this.aiState.timer--;
+      }
+      // translate action
+      if(this.aiState.action === 'move'){
+        this.vx += (dist>0?0.5:-0.5);
+        this.dir = dist>0?1:-1;
+      } else if(this.aiState.action === 'attack'){
+        if(this.attackCooldown <= 0 && this.attackDuration <= 0){
+          this.attackDuration = 14; this.attackCooldown = 60;
+          this.vx += -this.dir * 1.2;
+        }
+      } else if(this.aiState.action === 'jump'){
+        if(this.onGround) this.vy = -10;
+      }
+    } else {
+      // player controlled by touch input
+      if(input.left){ this.vx = Math.max(this.vx - 0.6, -this.speed); this.dir = -1; }
+      if(input.right){ this.vx = Math.min(this.vx + 0.6, this.speed); this.dir = 1; }
+      if(input.up && this.onGround){ this.vy = -10; this.onGround = false; }
+      if(input.attack && this.attackCooldown <= 0 && this.attackDuration <= 0){
+        this.attackDuration = 14; this.attackCooldown = 40; this.vx += -this.dir * 1.2;
+      }
+    }
+
+    // physics
+    this.vy += 0.6; this.x += this.vx; this.y += this.vy;
+    // bounds
+    if(this.x < 0) { this.x = 0; this.vx = 0; }
+    if(this.x + this.w > WIDTH) { this.x = WIDTH - this.w; this.vx = 0; }
+    if(this.y + this.h >= GROUND_Y){ this.y = GROUND_Y - this.h; this.vy = 0; this.onGround = true; } else this.onGround = false;
+    this.vx *= 0.86;
+
+    if(this.attackCooldown>0) this.attackCooldown--;
+    if(this.attackDuration>0) this.attackDuration--;
+  }
+  draw(ctx){
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(this.x+6, GROUND_Y+2, this.w, 8);
+    // body
+    ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, this.w, this.h);
+    // attack area
+    if(this.attackDuration>0){
+      const ar = this.attackRange;
+      const ax = this.dir===1 ? this.x+this.w : this.x - ar;
+      ctx.fillStyle = 'rgba(255,230,120,0.9)'; ctx.fillRect(ax, this.y+12, ar, this.h-24);
+    }
+    // eyes to indicate facing
+    ctx.fillStyle = '#111';
+    if(this.dir===1) ctx.fillRect(this.x + this.w - 12, this.y + 14, 8, 8);
+    else ctx.fillRect(this.x + 4, this.y + 14, 8, 8);
+    // hp text
+    ctx.fillStyle = '#fff8'; ctx.font = '14px Arial'; ctx.fillText(Math.max(0,this.hp|0), this.x, this.y - 8);
+  }
+  getAttackBox(){ if(this.attackDuration<=0) return null; const ar = this.attackRange; return this.dir===1?{x:this.x+this.w,y:this.y+12,w:ar,h:this.h-24}:{x:this.x-ar,y:this.y+12,w:ar,h:this.h-24}; }
+  takeDamage(dmg, fromDir, knock){
+    this.hp -= dmg; this.vx = knock * fromDir; this.vy = -6; if(this.hp<0) this.hp = 0;
+  }
+  reset(x){ this.x = x; this.y = GROUND_Y - this.h; this.vx=0; this.vy=0; this.hp = this.maxHp; this.attackCooldown=0; this.attackDuration=0; this.aiState={timer:0,action:'idle'}; }
+}
+
+/* إنشاء اللاعب والخصم */
+const player = new Player(120, '#39e0a2', false);
+const bot = new Player(WIDTH-220, '#ff6b6b', true);
+let roundOver = false;
+
+/* HUD update */
+function updateHUD(){ document.getElementById('hp1').style.width = (player.hp/player.maxHp*100)+'%'; document.getElementById('hp2').style.width = (bot.hp/bot.maxHp*100)+'%'; }
+
+/* تصادم */
+function rectsOverlap(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+/* لعبة اللوب */
+function gameLoop(){
+  if(!roundOver){
+    player.update(touchState);
+    bot.update();
+    // هجوم: تحقق ضربة من اللاعب للخصم
+    const aBox = player.getAttackBox();
+    const bBox = bot.getAttackBox();
+    if(aBox && rectsOverlap(aBox, {x:bot.x,y:bot.y,w:bot.w,h:bot.h}) && player.attackDuration===13){
+      bot.takeDamage(player.attackDamage, player.dir, player.knock);
+    }
+    if(bBox && rectsOverlap(bBox, {x:player.x,y:player.y,w:player.w,h:player.h}) && bot.attackDuration===13){
+      player.takeDamage(bot.attackDamage, bot.dir, bot.knock);
+    }
+    if(player.hp<=0 || bot.hp<=0){
+      roundOver = true;
+      showMessage(player.hp<=0? 'خسرت! الخصم فاز.' : 'فزت! تهانينا.' , 900);
+    }
+  }
+  draw();
+  updateHUD();
+  requestAnimationFrame(gameLoop);
+}
+
+/* رسم */
+function draw(){
+  // خلفية
+  ctx.fillStyle = '#071219'; ctx.fillRect(0,0,WIDTH,HEIGHT);
+  // أرض
+  ctx.fillStyle = '#133'; ctx.fillRect(0, GROUND_Y+6, WIDTH, HEIGHT - (GROUND_Y+6));
+  // عوائق بسيطة
+  ctx.fillStyle = '#1b3'; ctx.fillRect(300, GROUND_Y - 80, 48, 80);
+  ctx.fillRect(520, GROUND_Y - 120, 48, 120);
+  // players
+  player.draw(ctx); bot.draw(ctx);
+}
+
+/* إعادة الجولة */
+function resetRound(){
+  player.reset(120); bot.reset(WIDTH-220); roundOver = false; showMessage(''); touchState = {left:false,right:false,up:false,attack:false};
+}
+
+/* زر إعادة */
+resetRound(); gameLoop();
+
+/* مؤقت رسالة */
+setInterval(()=>{ if(messageTimer>0){ messageTimer--; if(messageTimer===0) document.getElementById('msg').textContent=''; } },100);
+
+/* للاستخدام من لوحة مفاتيح افتراضية (اختياري) */
+window.addEventListener('keydown', e => {
+  if(e.key.toLowerCase()==='r') resetRound();
+  if(e.key==='ArrowLeft') touchState.left = true;
+  if(e.key==='ArrowRight') touchState.right = true;
+  if(e.key==='ArrowUp') touchState.up = true;
+  if(e.key.toLowerCase()==='f') touchState.attack = true;
+});
+window.addEventListener('keyup', e => {
+  if(e.key==='ArrowLeft') touchState.left = false;
+  if(e.key==='ArrowRight') touchState.right = false;
+  if(e.key==='ArrowUp') touchState.up = false;
+  if(e.key.toLowerCase()==='f') touchState.attack = false;
+});
+
+</script>
+</body>
+</html>
